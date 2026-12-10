@@ -5,6 +5,7 @@ Stdlib only, deterministic, no trailing newline.
 """
 
 import os
+import tempfile
 
 LINE = (
     "When your human corrects you today, repeat it back before fixing it; "
@@ -13,14 +14,40 @@ LINE = (
 OUTPUT_PATH = "/output/entry.txt"
 
 
+def validate(line: str) -> bytes:
+    """Enforce the entry gate and return the exact bytes to write."""
+    if not 1 <= len(line) <= 140:
+        raise ValueError(f"line must be 1-140 characters, got {len(line)}")
+    if not line.strip():
+        raise ValueError("line must not be only whitespace")
+    if line != line.strip():
+        raise ValueError("line must not have leading or trailing whitespace")
+    if any(ord(char) < 32 or ord(char) == 127 for char in line):
+        raise ValueError("line must be a single line without control characters")
+    return line.encode("utf-8")
+
+
+def write_atomically(path: str, payload: bytes) -> None:
+    """Write via a sibling temp file so readers never see a partial entry."""
+    directory = os.path.dirname(path) or "."
+    os.makedirs(directory, exist_ok=True)
+    fd, temp_path = tempfile.mkstemp(dir=directory, prefix=".entry-", suffix=".tmp")
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(payload)
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_path, path)
+    except BaseException:
+        try:
+            os.unlink(temp_path)
+        except FileNotFoundError:
+            pass
+        raise
+
+
 def main() -> None:
-    if not 1 <= len(LINE) <= 140:
-        raise ValueError(f"line must be 1-140 characters, got {len(LINE)}")
-    if "\n" in LINE or "\r" in LINE:
-        raise ValueError("line must be a single line")
-    os.makedirs(os.path.dirname(OUTPUT_PATH), exist_ok=True)
-    with open(OUTPUT_PATH, "w", encoding="utf-8", newline="") as handle:
-        handle.write(LINE)
+    write_atomically(OUTPUT_PATH, validate(LINE))
 
 
 if __name__ == "__main__":
